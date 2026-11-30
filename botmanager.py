@@ -17,6 +17,7 @@ BOTS = {
     "poc3":       {"script": "poc3slave.py",     "quiet": True},
     "obslave":    {"script": "obslave.py",       "quiet": True},
     "orb":        {"script": "orb.py",           "quiet": False},
+    "tickorb":    {"script": "tickORB.py",       "quiet": False},
 }
 
 procs = {}
@@ -120,7 +121,7 @@ def main():
     start_bot("ob")
     time.sleep(10)
 
-    for b in ["datalogger", "poc3", "obslave", "orb"]:
+    for b in ["datalogger", "poc3", "obslave", "orb", "tickorb"]:
         start_bot(b)
 
     tg_api("sendMessage", {
