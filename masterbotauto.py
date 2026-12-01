@@ -344,6 +344,11 @@ def quote_update(msg):
         px = float(msg["lp"])
         ft = int(msg["ft"])
 
+        # Ignore pre-market ticks (before 09:15:00 IST)
+        tick_dt = datetime.fromtimestamp(ft)
+        if tick_dt.hour < 9 or (tick_dt.hour == 9 and tick_dt.minute < 15):
+            return
+
         # ==========================================
         # SPOT PROCESSING PIPELINE
         # ==========================================
@@ -786,32 +791,42 @@ def main():
     setup_zmq()
     connect()
 
-    # 1. Start WebSocket and subscribe to Spot FIRST so ATM can be calculated
+    # 1. Start WebSocket, seed Spot history, and subscribe to Spot FIRST
     start_ws()
-    api.subscribe([f"{SPOT_EXCH}|{SPOT_TOKEN}"], feed_type='d')
-
-    # 2. Fetch dynamic watchlist using live Spot LTP
-    symbols = get_dynamic_watchlist()
-
-    # 3. Seed historical candles
-    for s in symbols:
-        seed_history(s)
-    
     seed_spot_history()
+    api.subscribe([f"{SPOT_EXCH}|{SPOT_TOKEN}"], feed_type='d')
+    log("SUBSCRIBED TO NIFTY SPOT. Waiting for 09:15:00...")
 
-    # 4. Subscribe to Options feed
+    # 2. Wait until 09:15:00 IST (skips automatically if restarted mid-day)
+    while now().hour < 9 or (now().hour == 9 and now().minute < 15):
+        time.sleep(0.5)
+
+    # Brief pause to let live 09:15 Spot tick arrive for accurate ATM
+    time.sleep(2)
+
+    # 3. Fetch ATM watchlist and subscribe immediately so 09:15 candle builds in parallel
+    symbols = get_dynamic_watchlist()
     subs = [f"{s['exch']}|{s['token']}" for s in symbols]
     if subs:
         api.subscribe(subs, feed_type='d')
-    log("WS SUBSCRIBED TO WATCHLIST AND NIFTY SPOT")
+    log("WS SUBSCRIBED TO DYNAMIC OPTIONS WATCHLIST")
 
+    # 4. Seed 5-day options history in parallel with live 09:15 candle building
+    for s in symbols:
+        seed_history(s)
+
+    # 5. Wait until 09:18:00 IST before broadcasting and launching other bots
+    if now().hour < 9 or (now().hour == 9 and now().minute < 18):
+        log("Silent candle building active. Waiting until 09:18:00 to broadcast...")
+        while now().hour < 9 or (now().hour == 9 and now().minute < 18):
+            time.sleep(0.5)
+
+    # 6. Start ZMQ broadcast & signal botmanager.py
     threading.Thread(target=publish_market_state, daemon=True).start()
     threading.Thread(target=rep_server_loop, daemon=True).start()
     threading.Thread(target=heartbeat_loop, daemon=True).start()
 
-    log("MASTER SERVER RUNNING. PRESS CTRL+C TO EXIT.")
-
-    # Signal START.bat that seeding is complete
+    log("MASTER SERVER BROADCASTING. PRESS CTRL+C TO EXIT.")
     with open("master_ready.flag", "w") as f:
         f.write("ready")
 
