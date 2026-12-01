@@ -66,9 +66,6 @@ strategy_state = {
         "orb_low": None,
         "spot_gap": 0.0,
         "initialized": False,
-        "options_selected": False,
-        "active_ce": None,
-        "active_pe": None,
         "trade_done_today": False,
     }
     for name in STRATEGIES
@@ -109,10 +106,9 @@ def send_telegram(msg, sync=False):
         threading.Thread(target=_post, daemon=True).start()
 
 def log(msg, notify=False):
-    formatted = f"[{tstr()}] {msg}"
-    print(formatted, flush=True)
+    print(f"[{tstr()}] {msg}", flush=True)
     if notify:
-        send_telegram(formatted)
+        send_telegram(msg)
 
 def save_live_state():
     try:
@@ -239,34 +235,21 @@ def build_orb_from_stream(required_times):
         "gap": gap
     }
 
-def select_contracts_closest_to_100(strat_name):
-    st = strategy_state[strat_name]
-    ce_candidates, pe_candidates = [], []
-
+def get_contract_closest_to_100(opt_type):
+    """Dynamically picks the CE ('C') or PE ('P') token closest to TARGET_PREMIUM right now."""
+    candidates = []
     with lock:
         for tk, snap in market_state.items():
             symbol = snap.get("symbol", "")
             ltp = snap.get("ltp")
             if not ltp or not symbol:
                 continue
-
-            diff = abs(float(ltp) - TARGET_PREMIUM)
             match = re.search(r'([CP])\d+$', symbol)
-            if match:
-                if match.group(1) == 'C':
-                    ce_candidates.append((tk, diff))
-                elif match.group(1) == 'P':
-                    pe_candidates.append((tk, diff))
-
-        if ce_candidates and pe_candidates:
-            st["active_ce"] = min(ce_candidates, key=lambda x: x[1])[0]
-            st["active_pe"] = min(pe_candidates, key=lambda x: x[1])[0]
-            st["options_selected"] = True
-
-            ce_snap = market_state[st["active_ce"]]
-            pe_snap = market_state[st["active_pe"]]
-            log(f"[{strat_name}] Selected CE: {ce_snap['symbol']} (@{ce_snap['ltp']})", notify=True)
-            log(f"[{strat_name}] Selected PE: {pe_snap['symbol']} (@{pe_snap['ltp']})", notify=True)
+            if match and match.group(1) == opt_type:
+                candidates.append((tk, abs(float(ltp) - TARGET_PREMIUM)))
+    if not candidates:
+        return None
+    return min(candidates, key=lambda x: x[1])[0]
 
 # ============================================================
 # ORDER EXECUTION ENGINE (SOFT, HARD, LCL)
@@ -285,6 +268,8 @@ def _build_atr_leg(entry_px, atr_used):
     }
 
 def open_trade(strat_name, target_token, side):
+    if not target_token:
+        return
     trade_key = f"{strat_name}_{target_token}"
     with lock:
         snap = market_state.get(target_token)
@@ -321,7 +306,7 @@ def open_trade(strat_name, target_token, side):
             }
         }
     strategy_state[strat_name]["trade_done_today"] = True
-    log(f"🚀 [{strat_name}] BREAKOUT ENTRY: bought {snap['symbol']} at {entry_px}", notify=True)
+    log(f"🚀 <b>{strat_name}</b> BUY {snap['symbol']} @ {entry_px}", notify=True)
 
 def finish_leg(tr, leg, reason, px):
     c = tr[leg]
@@ -432,7 +417,7 @@ def scanner_loop():
                         finish_leg(tr, l, "EOD_FORCE", ltp)
                 close_trade_registry(trade_key)
             log("Market close threshold met. Bot offline.")
-            send_telegram(f"[{tstr()}] Market close threshold met. Bot offline.", sync=True)
+            send_telegram("🛑 tickORB EOD exit. Offline.", sync=True)
             time.sleep(2.0)
             os._exit(0)
 
@@ -454,19 +439,10 @@ def scanner_loop():
                     st["orb_low"] = orb["low"]
                     st["spot_gap"] = orb["gap"]
                     st["initialized"] = True
-                    log(
-                        f"🎯 [{strat_name}] ORB Locked ({','.join(cfg['candles'])}) -> "
-                        f"O:{orb['open']} | H:{orb['high']} | L:{orb['low']} | C:{orb['close']} | Gap:{orb['gap']}",
-                        notify=True
-                    )
+                    log(f"🎯 <b>{strat_name}</b> H:{orb['high']} | L:{orb['low']} | Gap:{orb['gap']}", notify=True)
                 continue
 
-            # B. Select options contracts near Rs 100 once ORB range is set
-            if not st["options_selected"]:
-                select_contracts_closest_to_100(strat_name)
-                continue
-
-            # C. Watch for Spot Breakout Signals
+            # B. Watch for Spot Breakout Signals & dynamically pick ~100 strike
             if current_time_str >= ENTRY_END or spot_ltp == 0.0:
                 continue
 
@@ -475,9 +451,11 @@ def scanner_loop():
 
             if not has_active_trade and (not ONE_TRADE_LIMIT or not st["trade_done_today"]):
                 if spot_ltp > st["orb_high"]:
-                    open_trade(strat_name, st["active_ce"], "CALL")
+                    target_tk = get_contract_closest_to_100("C")
+                    open_trade(strat_name, target_tk, "CALL")
                 elif spot_ltp < st["orb_low"]:
-                    open_trade(strat_name, st["active_pe"], "PUT")
+                    target_tk = get_contract_closest_to_100("P")
+                    open_trade(strat_name, target_tk, "PUT")
 
         time.sleep(IDLE_SLEEP)
 
@@ -496,7 +474,6 @@ def exit_loop():
 def main():
     global symbols
     init_csv()
-    send_telegram(f"[{tstr()}] ✅ orb_multi.py started.", sync=True)
 
     print("Binding communication vectors to Master Broker Engine...", flush=True)
     resp = send_master_request({"cmd": "GET_SYMBOLS"})
@@ -515,7 +492,7 @@ def main():
             market_state[tk] = snap
 
     seed_spot_context()
-    send_telegram(f"[{tstr()}] ✅ Bot active (ORB_920, ORB_925, ORB_930).")
+    send_telegram("✅ tickORB active (920 / 925 / 930)", sync=True)
 
     try:
         threading.Thread(target=zmq_subscriber_loop, daemon=True).start()
