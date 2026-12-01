@@ -121,7 +121,7 @@ def main():
     start_bot("ob")
     time.sleep(10)
 
-    for b in ["datalogger", "poc3", "obslave", "orb", "tickorb"]:
+    for b in ["datalogger", "poc3", "obslave", "tickorb"]:
         start_bot(b)
 
     tg_api("sendMessage", {
