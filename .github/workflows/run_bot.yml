@@ -36,7 +36,6 @@ jobs:
       - name: Install dependencies
         run: |
           pip install pyyaml pandas numpy pyzmq selenium pyotp requests python-dotenv NorenRestApiOAuth
-          pip install --upgrade --no-cache-dir git+https://github.com/rongardF/tvdatafeed.git
 
       - name: Generate cred.yml from Secrets
         run: |
