@@ -11,11 +11,7 @@ EOD_TIME     = "1450"  # 2:50 PM IST
 
 BOTS = {
     "master":     {"script": "masterbotauto.py", "quiet": False},
-    "tv":         {"script": "TV.py",            "quiet": False},
-    "ob":         {"script": "OB.py",            "quiet": False},
     "datalogger": {"script": "datalogger.py",    "quiet": False},
-    "poc3":       {"script": "poc3slave.py",     "quiet": True},
-    "obslave":    {"script": "obslave.py",       "quiet": True},
     "orb":        {"script": "orb.py",           "quiet": False},
     "tickorb":    {"script": "tickORB.py",       "quiet": False},
 }
@@ -110,18 +106,14 @@ def main():
     if os.path.exists("master_ready.flag"):
         os.remove("master_ready.flag")
 
-    # 1. Sequential startup (matches your workflow)
+    # 1. Sequential startup
     start_bot("master")
     while not os.path.exists("master_ready.flag"):
         if datetime.now().strftime("%H%M") >= EOD_TIME:
             return
         time.sleep(2)
 
-    start_bot("tv")
-    start_bot("ob")
-    time.sleep(10)
-
-    for b in ["datalogger", "poc3", "obslave", "tickorb"]:
+    for b in ["datalogger", "tickorb"]:
         start_bot(b)
 
     tg_api("sendMessage", {
