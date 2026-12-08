@@ -646,6 +646,34 @@ def rep_server_loop():
                         rep_socket.send_json({"token": SPOT_TOKEN, "history": hist_list})
                     else:
                         rep_socket.send_json({"error": "No spot history found"})
+
+            elif cmd == "GET_1M_HISTORY":
+                try:
+                    exch = req.get("exchange", "NFO")
+                    tk = req.get("token")
+                    days = int(req.get("days", 3))
+                    st = (now() - timedelta(days=days)).replace(hour=9, minute=15, second=0, microsecond=0).timestamp()
+                    et = time.time()
+                    ret = api.get_time_price_series(
+                        exchange=exch, token=tk,
+                        starttime=str(int(st)), endtime=str(int(et)), interval="1"
+                    )
+                    if not ret:
+                        rep_socket.send_json({"status": "error", "data": []})
+                    else:
+                        rows = [{
+                            "time": r["time"],
+                            "open": float(r["into"]),
+                            "high": float(r["inth"]),
+                            "low": float(r["intl"]),
+                            "close": float(r["intc"]),
+                            "volume": float(r.get("v", 0.0))
+                        } for r in reversed(ret)]
+                        rep_socket.send_json({"status": "ok", "data": rows})
+                except Exception as e:
+                    rep_socket.send_json({"status": "error", "message": str(e), "data": []})
+
+            
                         
             elif cmd == "GET_SNAPSHOT":
                 tk = req.get("token")
