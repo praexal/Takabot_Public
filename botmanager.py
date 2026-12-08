@@ -11,7 +11,7 @@ EOD_TIME     = "1450"  # 2:50 PM IST
 
 BOTS = {
     "master":     {"script": "masterbotauto.py", "quiet": False},
-    "datalogger": {"script": "datalogger.py",    "quiet": False},
+    "datalogger": {"script": "download_history.py",    "quiet": False},
     "orb":        {"script": "orb.py",           "quiet": False},
     "tickorb":    {"script": "tickORB.py",       "quiet": False},
 }
@@ -113,9 +113,10 @@ def main():
             return
         time.sleep(2)
 
-    for b in ["datalogger", "tickorb"]:
+    for b in ["downloader", "tickorb"]:
         start_bot(b)
 
+    
     tg_api("sendMessage", {
         "chat_id": TG_CHAT_ID,
         "text": "✅ All bots launched. Send /menu anytime to control them."
