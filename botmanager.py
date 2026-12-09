@@ -10,10 +10,10 @@ TG_CHAT_ID   = str(os.getenv("TG_CHAT_ID", ""))
 EOD_TIME     = "1450"  # 2:50 PM IST
 
 BOTS = {
-    "master":     {"script": "masterbotauto.py", "quiet": False},
-    "datalogger": {"script": "download_history.py",    "quiet": False},
-    "orb":        {"script": "orb.py",           "quiet": False},
-    "tickorb":    {"script": "tickORB.py",       "quiet": False},
+    "master":     {"script": "masterbotauto.py",    "quiet": False},
+    "datalogger": {"script": "download_history.py", "quiet": False},
+    "orb":        {"script": "orb.py",              "quiet": False},
+    "tickorb":    {"script": "tickORB.py",          "quiet": False},
 }
 
 procs = {}
@@ -113,10 +113,9 @@ def main():
             return
         time.sleep(2)
 
-    for b in ["downloader", "tickorb"]:
+    for b in ["datalogger", "tickorb"]:
         start_bot(b)
 
-    
     tg_api("sendMessage", {
         "chat_id": TG_CHAT_ID,
         "text": "✅ All bots launched. Send /menu anytime to control them."
@@ -195,3 +194,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
