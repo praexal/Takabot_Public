@@ -100,4 +100,98 @@ def show(text, markup, msg_id=None):
         payload["message_id"] = msg_id
         tg_api("editMessageText", payload)
     else:
-        tg_api("sendMessage
+        tg_api("sendMessage", payload)
+
+# ---------------- MAIN LOOP ----------------
+def main():
+    if os.path.exists("master_ready.flag"):
+        os.remove("master_ready.flag")
+
+    # 1. Sequential startup
+    start_bot("master")
+    while not os.path.exists("master_ready.flag"):
+        if datetime.now().strftime("%H%M") >= EOD_TIME:
+            return
+        time.sleep(2)
+
+    for b in ["history", "datalogger", "tickorb"]:
+        start_bot(b)
+
+    tg_api("sendMessage", {
+        "chat_id": TG_CHAT_ID,
+        "text": "✅ All bots launched. Send /menu anytime to control them."
+    })
+
+    # 2. Flush old Telegram messages
+    offset = None
+    res = tg_api("getUpdates", {"offset": -1})
+    if res.get("ok") and res.get("result"):
+        offset = res["result"][-1]["update_id"] + 1
+
+    # 3. Poll for /menu and button clicks until EOD
+    try:
+        while datetime.now().strftime("%H%M") < EOD_TIME:
+            params = {"timeout": 10}
+            if offset is not None:
+                params["offset"] = offset
+            res = tg_api("getUpdates", params, timeout=15)
+
+            for upd in res.get("result", []):
+                offset = upd["update_id"] + 1
+
+                # Text command (/menu or /start)
+                if "message" in upd:
+                    msg = upd["message"]
+                    if str(msg.get("chat", {}).get("id")) != TG_CHAT_ID:
+                        continue
+                    cmd = msg.get("text", "").strip().lower()
+                    if cmd in ("/menu", "/start", "menu"):
+                        text, markup = main_menu()
+                        show(text, markup)
+
+                # Inline button tap
+                elif "callback_query" in upd:
+                    cb = upd["callback_query"]
+                    if str(cb["message"]["chat"]["id"]) != TG_CHAT_ID:
+                        continue
+                    data = cb.get("data", "")
+                    msg_id = cb["message"]["message_id"]
+                    tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
+
+                    if data == "refresh":
+                        text, markup = main_menu()
+                        show(text, markup, msg_id)
+
+                    elif data.startswith("bot:"):
+                        name = data.split(":")[1]
+                        text, markup = bot_menu(name)
+                        show(text, markup, msg_id)
+
+                    elif data.startswith("act:"):
+                        _, action, name = data.split(":")
+                        if action == "restart": restart_bot(name)
+                        elif action == "stop":  stop_bot(name)
+                        elif action == "start": start_bot(name)
+                        text, markup = bot_menu(name)
+                        show(text, markup, msg_id)
+
+                    elif data == "ask_shutdown":
+                        markup = {"inline_keyboard": [[
+                            {"text": "✅ Yes, Stop All", "callback_data": "confirm_shutdown"},
+                            {"text": "❌ Cancel",        "callback_data": "refresh"},
+                        ]]}
+                        show("⚠️ Stop ALL bots and save trade logs?", markup, msg_id)
+
+                    elif data == "confirm_shutdown":
+                        tg_api("getUpdates", {"offset": offset})
+                        show("🛑 Shutting down all bots...", {"inline_keyboard": []}, msg_id)
+                        return
+    finally:
+        stop_all()
+        tg_api("sendMessage", {
+            "chat_id": TG_CHAT_ID,
+            "text": "🛑 All bots stopped. Workflow will now commit trade logs."
+        })
+
+if __name__ == "__main__":
+    main()
