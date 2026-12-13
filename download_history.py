@@ -1,5 +1,6 @@
 import os
 import zmq
+import requests
 import pandas as pd
 import numpy as np
 from datetime import datetime
@@ -7,10 +8,26 @@ from datetime import datetime
 CSV_FILE = "trade_logs/ml_1m_data.csv"
 DAYS_BACK = 3
 
+TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
+TG_CHAT_ID   = str(os.getenv("TG_CHAT_ID", ""))
+
 ctx = zmq.Context()
 req = ctx.socket(zmq.REQ)
 req.connect("tcp://127.0.0.1:5556")
 req.setsockopt(zmq.RCVTIMEO, 15000)
+
+def send_tg(text):
+    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        return
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage",
+            json={"chat_id": TG_CHAT_ID, "text": text},
+            proxies={"http": None, "https": None},
+            timeout=15
+        )
+    except Exception:
+        pass
 
 def ask_master(payload):
     req.send_json(payload)
@@ -115,7 +132,10 @@ def main():
 
     combined.sort_values(["timestamp", "symbol"], inplace=True)
     combined.to_csv(CSV_FILE, index=False)
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Saved {len(combined)} total rows to {CSV_FILE}.")
+
+    msg = f"✅ 1m history download complete: {len(combined)} total rows saved to {CSV_FILE}."
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
+    send_tg(msg)
 
 if __name__ == "__main__":
     main()
