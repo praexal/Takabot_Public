@@ -10,7 +10,7 @@ from sklearn.metrics import precision_score
 INPUT_CSV  = "trade_logs/tickorb_ml_data.csv"
 MODEL_OUT  = "orb_entry_brain.json"
 META_OUT   = "orb_brain_meta.json"
-TARGET_LEG = "lcl"   # "lcl" or "hard"
+TARGET_LEG = "hard"   # "lcl" or "hard"
 MIN_TRADES = 30
 
 STRATEGY_MAP = {"ORB_920": 0, "ORB_925": 1, "ORB_930": 2}
