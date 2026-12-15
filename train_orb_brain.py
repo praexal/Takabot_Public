@@ -24,7 +24,7 @@ FEATURES = [
     "dist_poc", "signed_dist_poc", "near_poc",
     "in_bull_ob", "in_bear_ob", "opp_ob_dist", "in_opp_ob",
     # 5m Option & Spot Indicators
-    "prev_rsi", "live_rsi", "opp_live_rsi", "ema_spread", "atr", "dist_vwap",
+    "prev_rsi", "live_rsi", "opp_live_rsi", "ema_spread", "atr",
     "spot_rsi5", "spot_rsi14", "spot_ema_spread"
 ]
 
