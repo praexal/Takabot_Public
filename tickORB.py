@@ -15,17 +15,21 @@ from datetime import datetime
 LOT_SIZE = 65
 TARGET_PREMIUM = 100.0
 ONE_TRADE_LIMIT = False
+ENABLE_OB_POC_FILTER = False  # Set True to skip breakouts into opposing OB or POC
+OPP_OB_MIN_RUNWAY = 15.0      # Min spot points needed before an opposing OB
+POC_PROXIMITY_PCT = 0.0015    # 0.15% band around prior session POCs
 
 LOG_FOLDER = "trade_logs"
 STATE_FOLDER = "temp_state"
 TRADE_CSV = os.path.join(LOG_FOLDER, "tickorb_multi_trades.csv")
+ML_CSV = os.path.join(LOG_FOLDER, "tickorb_ml_data.csv")
 STATE_FILE = os.path.join(STATE_FOLDER, "tickorb_live_state.json")
+OB_FILE = "OrderBlocks.json"
+POC_FILE = "POC.json"
 
-# Telegram Credentials (from GitHub Secrets / Env)
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
 TG_CHAT_ID   = os.getenv("TG_CHAT_ID", "")
 
-# Multi-ORB Strategy Definitions
 STRATEGIES = {
     "ORB_920": {"mark_time": "09:20", "candles": ["09:15"]},
     "ORB_925": {"mark_time": "09:25", "candles": ["09:15", "09:20"]},
@@ -33,18 +37,15 @@ STRATEGIES = {
 }
 TRACKED_CANDLE_TIMES = {"09:15", "09:20", "09:25"}
 
-# Timings
 ENTRY_END  = "12:00"
 FORCE_EXIT = "15:20"
 
-# Delays
 EXIT_LOOP_DELAY  = 0.05
 STATE_SAVE_DELAY = 1.0
 IDLE_SLEEP       = 0.05
 
 SPOT_TOKEN = "26000"
 
-# ZeroMQ Master Broker Addresses
 MASTER_IP = "127.0.0.1"
 MASTER_PUB_PORT = 5555
 MASTER_REP_PORT = 5556
@@ -54,9 +55,23 @@ MASTER_REP_PORT = 5556
 # ============================================================
 LEGS = ["soft", "hard", "lcl"]
 
+ML_FEATURE_COLS = [
+    "date", "entry_time", "minute_of_day", "strategy", "trade_num_today",
+    "symbol", "token", "side", "opt_type_num", "entry_ltp",
+    "spot_ltp", "orb_high", "orb_low", "orb_range", "orb_range_pct",
+    "opening_gap", "gap_to_range", "breakout_dist",
+    "prev_rsi", "live_rsi", "opp_live_rsi", "ema_spread", "atr", "dist_vwap",
+    "spot_rsi5", "spot_rsi14", "spot_ema_spread",
+    "dist_poc", "signed_dist_poc", "near_poc",
+    "in_bull_ob", "in_bear_ob", "opp_ob_dist", "in_opp_ob",
+    "soft_net", "hard_net", "lcl_net",
+    "soft_reason", "hard_reason", "lcl_reason",
+    "mae_atr", "mfe_atr", "hard_win", "lcl_win"
+]
+
 market_state = {}
 market_state_spot = {}
-closed_spot_candles = {}   # {"09:15": {...}, "09:20": {...}, "09:25": {...}}
+closed_spot_candles = {}
 prev_day_close = None
 symbols = []
 
@@ -67,11 +82,11 @@ strategy_state = {
         "spot_gap": 0.0,
         "initialized": False,
         "trade_done_today": False,
+        "trades_count_today": 0,
     }
     for name in STRATEGIES
 }
 
-# Keyed by f"{strat_name}_{token}"
 trades = {}
 
 lock = threading.Lock()
@@ -85,6 +100,13 @@ def now(): return datetime.now()
 def tstr(): return now().strftime("%Y-%m-%d %H:%M:%S")
 def hm(): return now().strftime("%H:%M")
 def round2(x): return round(float(x), 2) if x is not None else 0.0
+
+def load_json_safe(path):
+    try:
+        with open(path, "r") as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
 def send_telegram(msg, sync=False):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
@@ -112,12 +134,9 @@ def log(msg, notify=False):
 
 def save_live_state():
     try:
-        state = {
-            "strategies": strategy_state,
-            "trades": trades
-        }
+        state = {"strategies": strategy_state, "trades": trades}
         temp_fd, temp_path = tempfile.mkstemp(dir=STATE_FOLDER)
-        with os.fdopen(temp_fd, 'w') as tmp:
+        with os.fdopen(temp_fd, "w") as tmp:
             json.dump(state, tmp)
         os.replace(temp_path, STATE_FILE)
     except Exception:
@@ -136,6 +155,9 @@ def init_csv():
                 "date", "entry_time", "strategy", "symbol", "token", "qty",
                 "spot_high", "spot_low", "opening_gap", *leg_cols
             ])
+    if not os.path.exists(ML_CSV) or os.path.getsize(ML_CSV) == 0:
+        with open(ML_CSV, "w", newline="") as f:
+            csv.writer(f).writerow(ML_FEATURE_COLS)
 
 # ============================================================
 # NETWORKING LAYER (ZMQ CLIENT)
@@ -173,7 +195,7 @@ def zmq_subscriber_loop():
     while True:
         try:
             topic, payload_bytes = sub_socket.recv_multipart()
-            msg = json.loads(payload_bytes.decode('utf-8'))
+            msg = json.loads(payload_bytes.decode("utf-8"))
             tk = msg.get("token")
             if not tk:
                 continue
@@ -198,7 +220,6 @@ def zmq_subscriber_loop():
 # STARTUP SPOT SEEDING & ORB BUILDER
 # ============================================================
 def seed_spot_context():
-    """One-time startup fetch for prev_day_close and any already-closed morning candles."""
     global prev_day_close
     resp = send_master_request({"cmd": "GET_SPOT_HISTORY"})
     if not resp or "history" not in resp:
@@ -236,7 +257,6 @@ def build_orb_from_stream(required_times):
     }
 
 def get_contract_closest_to_100(opt_type):
-    """Dynamically picks the CE ('C') or PE ('P') token closest to TARGET_PREMIUM right now."""
     candidates = []
     with lock:
         for tk, snap in market_state.items():
@@ -244,12 +264,104 @@ def get_contract_closest_to_100(opt_type):
             ltp = snap.get("ltp")
             if not ltp or not symbol:
                 continue
-            match = re.search(r'([CP])\d+$', symbol)
+            match = re.search(r"([CP])\d+$", symbol)
             if match and match.group(1) == opt_type:
                 candidates.append((tk, abs(float(ltp) - TARGET_PREMIUM)))
     if not candidates:
         return None
     return min(candidates, key=lambda x: x[1])[0]
+
+# ============================================================
+# STRUCTURE & FEATURE EXTRACTION (ORB + GAP + OB + POC)
+# ============================================================
+def extract_entry_features(strat_name, target_token, side, snap, opp_snap, spot_snap):
+    st = strategy_state[strat_name]
+    dt_now = now()
+    entry_px = float(snap.get("ltp", 0.0))
+    spot_ltp = float(spot_snap.get("ltp", 0.0))
+
+    orb_h = float(st["orb_high"] or 0.0)
+    orb_l = float(st["orb_low"] or 0.0)
+    orb_range = round2(orb_h - orb_l)
+    orb_range_pct = round2((orb_range / spot_ltp) * 100.0) if spot_ltp > 0 else 0.0
+    opening_gap = round2(st["spot_gap"])
+    gap_to_range = round2(abs(opening_gap) / orb_range) if orb_range > 0 else 0.0
+    breakout_dist = round2(spot_ltp - orb_h) if side == "CALL" else round2(orb_l - spot_ltp)
+
+    # --- POC Features (from POC.json) ---
+    pocs = [float(p) for p in load_json_safe(POC_FILE).get("pocs", [])]
+    if pocs and spot_ltp > 0:
+        nearest_poc = min(pocs, key=lambda p: abs(spot_ltp - p))
+        dist_poc = round2(abs(spot_ltp - nearest_poc))
+        signed_dist_poc = round2(spot_ltp - nearest_poc)
+        near_poc = int(any(abs(spot_ltp - p) <= (p * POC_PROXIMITY_PCT) for p in pocs))
+    else:
+        dist_poc, signed_dist_poc, near_poc = 999.0, 0.0, 0
+
+    # --- Order Block Features (from OrderBlocks.json) ---
+    obs = load_json_safe(OB_FILE)
+    bull_obs = obs.get("bull_order_blocks", [])
+    bear_obs = obs.get("bear_order_blocks", [])
+
+    in_bull_ob = int(any(float(z["bottom"]) <= spot_ltp <= float(z["top"]) for z in bull_obs))
+    in_bear_ob = int(any(float(z["bottom"]) <= spot_ltp <= float(z["top"]) for z in bear_obs))
+
+    # Opposing OB runway: Bearish OB overhead for CALLs; Bullish OB below for PUTs
+    opp_dists = []
+    if side == "CALL":
+        for z in bear_obs:
+            top, bot = float(z["top"]), float(z["bottom"])
+            if bot <= spot_ltp <= top:
+                opp_dists.append(0.0)
+            elif bot > spot_ltp:
+                opp_dists.append(round2(bot - spot_ltp))
+    else:
+        for z in bull_obs:
+            top, bot = float(z["top"]), float(z["bottom"])
+            if bot <= spot_ltp <= top:
+                opp_dists.append(0.0)
+            elif top < spot_ltp:
+                opp_dists.append(round2(spot_ltp - top))
+
+    opp_ob_dist = min(opp_dists) if opp_dists else 999.0
+    in_opp_ob = int(opp_ob_dist <= OPP_OB_MIN_RUNWAY)
+
+    return {
+        "date": dt_now.strftime("%Y-%m-%d"),
+        "entry_time": dt_now.strftime("%Y-%m-%d %H:%M:%S"),
+        "minute_of_day": dt_now.hour * 60 + dt_now.minute,
+        "strategy": strat_name,
+        "trade_num_today": st["trades_count_today"] + 1,
+        "symbol": snap.get("symbol", ""),
+        "token": target_token,
+        "side": side,
+        "opt_type_num": 1 if side == "CALL" else 0,
+        "entry_ltp": round2(entry_px),
+        "spot_ltp": round2(spot_ltp),
+        "orb_high": round2(orb_h),
+        "orb_low": round2(orb_l),
+        "orb_range": orb_range,
+        "orb_range_pct": orb_range_pct,
+        "opening_gap": opening_gap,
+        "gap_to_range": gap_to_range,
+        "breakout_dist": breakout_dist,
+        "prev_rsi": round2(snap.get("prev_rsi", 0.0)),
+        "live_rsi": round2(snap.get("live_rsi", 0.0)),
+        "opp_live_rsi": round2(opp_snap.get("live_rsi", 0.0)) if opp_snap else 0.0,
+        "ema_spread": round2(float(snap.get("ema9", 0.0)) - float(snap.get("ema20", 0.0))),
+        "atr": round2(snap.get("atr", 0.0)),
+        "dist_vwap": round2(entry_px - float(snap.get("vwap", 0.0))),
+        "spot_rsi5": round2(spot_snap.get("live_rsi5", 0.0)),
+        "spot_rsi14": round2(spot_snap.get("live_rsi14", 0.0)),
+        "spot_ema_spread": round2(float(spot_snap.get("ema9", 0.0)) - float(spot_snap.get("ema20", 0.0))),
+        "dist_poc": dist_poc,
+        "signed_dist_poc": signed_dist_poc,
+        "near_poc": near_poc,
+        "in_bull_ob": in_bull_ob,
+        "in_bear_ob": in_bear_ob,
+        "opp_ob_dist": opp_ob_dist,
+        "in_opp_ob": in_opp_ob,
+    }
 
 # ============================================================
 # ORDER EXECUTION ENGINE (SOFT, HARD, LCL)
@@ -271,15 +383,28 @@ def open_trade(strat_name, target_token, side):
     if not target_token:
         return
     trade_key = f"{strat_name}_{target_token}"
+    opp_type = "P" if side == "CALL" else "C"
+    opp_tk = get_contract_closest_to_100(opp_type)
+
+    with spot_lock:
+        spot_snap = dict(market_state_spot.get(SPOT_TOKEN, {}))
+
     with lock:
         snap = market_state.get(target_token)
         if not snap or trade_key in trades:
             return
-        entry_px = float(snap["ltp"])
-        atr_val = float(snap.get("atr", 15.0))
-        if atr_val == 0:
-            atr_val = 15.0
+        opp_snap = dict(market_state.get(opp_tk, {})) if opp_tk else {}
+        feats = extract_entry_features(strat_name, target_token, side, snap, opp_snap, spot_snap)
 
+        if ENABLE_OB_POC_FILTER and (feats["in_opp_ob"] == 1 or feats["near_poc"] == 1):
+            log(
+                f"🛡️ [{strat_name}] SKIPPED FAKEOUT {snap['symbol']} | "
+                f"OppOB Dist: {feats['opp_ob_dist']} | POC Dist: {feats['dist_poc']}"
+            )
+            return
+
+        entry_px = float(snap["ltp"])
+        atr_val = float(snap.get("atr", 15.0)) or 15.0
         soft_atr = atr_val
         hard_atr = min(atr_val, 10.0)
 
@@ -291,9 +416,13 @@ def open_trade(strat_name, target_token, side):
             "symbol": snap["symbol"],
             "token": target_token,
             "side": side,
-            "entry_time": tstr(),
+            "entry_time": feats["entry_time"],
             "qty": LOT_SIZE,
             "entry": entry_px,
+            "hard_atr": hard_atr,
+            "highest_ltp": entry_px,
+            "lowest_ltp": entry_px,
+            "features": feats,
             "soft": _build_atr_leg(entry_px, soft_atr),
             "hard": _build_atr_leg(entry_px, hard_atr),
             "lcl": {
@@ -305,8 +434,15 @@ def open_trade(strat_name, target_token, side):
                 "exit_price": "", "exit_reason": "", "exit_time": "", "gross": "", "net": "", "duration": ""
             }
         }
+
     strategy_state[strat_name]["trade_done_today"] = True
-    log(f"🚀 <b>{strat_name}</b> BUY {snap['symbol']} @ {entry_px}", notify=True)
+    strategy_state[strat_name]["trades_count_today"] += 1
+    log(
+        f"🚀 <b>{strat_name}</b> BUY {snap['symbol']} @ {entry_px} | "
+        f"Rng:{feats['orb_range']} Gap:{feats['opening_gap']} "
+        f"OppOB:{feats['opp_ob_dist']} POC:{feats['dist_poc']}",
+        notify=True
+    )
 
 def finish_leg(tr, leg, reason, px):
     c = tr[leg]
@@ -339,6 +475,25 @@ def close_trade_registry(trade_key):
     ]
     with open(TRADE_CSV, "a", newline="") as f:
         csv.writer(f).writerow(row)
+
+    # Write full ORB + OB + POC feature row with ground-truth outcomes
+    feats = tr["features"]
+    h_atr = tr["hard_atr"] or 10.0
+    soft_net = float(tr["soft"]["net"] or 0.0)
+    hard_net = float(tr["hard"]["net"] or 0.0)
+    lcl_net  = float(tr["lcl"]["net"] or 0.0)
+    mae_atr  = round2((tr["entry"] - tr["lowest_ltp"]) / h_atr)
+    mfe_atr  = round2((tr["highest_ltp"] - tr["entry"]) / h_atr)
+
+    ml_row = [
+        *[feats[col] for col in ML_FEATURE_COLS[:-10]],
+        soft_net, hard_net, lcl_net,
+        tr["soft"]["exit_reason"], tr["hard"]["exit_reason"], tr["lcl"]["exit_reason"],
+        mae_atr, mfe_atr, int(hard_net > 0), int(lcl_net > 0)
+    ]
+    with open(ML_CSV, "a", newline="") as f:
+        csv.writer(f).writerow(ml_row)
+
     with lock:
         del trades[trade_key]
 
@@ -360,13 +515,16 @@ def manage_active_trade(trade_key):
             return
         ltp = float(snap["ltp"])
 
-    # --- SOFT & HARD ATR TRAILING MODULES ---
+    if ltp > tr["highest_ltp"]:
+        tr["highest_ltp"] = ltp
+    if tr["hard"]["active"] and not tr["hard"]["locked"] and ltp < tr["lowest_ltp"]:
+        tr["lowest_ltp"] = ltp
+
     for leg in ["soft", "hard"]:
         c = tr[leg]
         if c["active"]:
             if ltp > c["highest"]:
                 c["highest"] = ltp
-
             if not c["locked"]:
                 if ltp >= c.get("activation", tr["entry"] + 10):
                     c["trigger"] = c.get("min_profit", tr["entry"] + 1.5)
@@ -375,16 +533,13 @@ def manage_active_trade(trade_key):
                 nt = round2(c["highest"] - c["trail"])
                 if nt > c["trigger"]:
                     c["trigger"] = nt
-
             if ltp <= c["trigger"]:
                 finish_leg(tr, leg, f"{leg.upper()}_SL_HIT", c["trigger"])
 
-    # --- LAST CANDLE LOW (LCL) MODULE ---
     c_lcl = tr["lcl"]
     if c_lcl["active"]:
         if ltp > c_lcl["highest"]:
             c_lcl["highest"] = ltp
-
         latest_candle = snap.get("previous_candle", {})
         if latest_candle and "start_ft" in latest_candle:
             start_ft = int(latest_candle["start_ft"])
@@ -393,7 +548,6 @@ def manage_active_trade(trade_key):
                 if candle_low > c_lcl["trigger"]:
                     c_lcl["trigger"] = candle_low
                 c_lcl["last_completed_ft"] = start_ft
-
         if ltp <= c_lcl["trigger"]:
             finish_leg(tr, "lcl", "LCL_SL_HIT", c_lcl["trigger"])
 
@@ -407,12 +561,11 @@ def scanner_loop():
     while True:
         current_time_str = hm()
 
-        # 1. Handle Intraday EOD Stop Execution
         if current_time_str >= FORCE_EXIT:
             for trade_key in list(trades.keys()):
                 with lock:
                     tr = trades[trade_key]
-                    ltp = float(market_state[tr["token"]]["ltp"])
+                    ltp = float(market_state.get(tr["token"], {}).get("ltp", tr["entry"]))
                     for l in LEGS:
                         finish_leg(tr, l, "EOD_FORCE", ltp)
                 close_trade_registry(trade_key)
@@ -424,15 +577,12 @@ def scanner_loop():
         with spot_lock:
             spot_ltp = float(market_state_spot.get(SPOT_TOKEN, {}).get("ltp", 0.0))
 
-        # 2. Process each ORB strategy independently
         for strat_name, cfg in STRATEGIES.items():
             st = strategy_state[strat_name]
 
-            # A. Lock ORB range from live SPOT_SNAPSHOT previous_candle
             if not st["initialized"]:
                 if "06:00" <= current_time_str < cfg["mark_time"]:
                     continue
-
                 orb = build_orb_from_stream(cfg["candles"])
                 if orb:
                     st["orb_high"] = orb["high"]
@@ -442,7 +592,6 @@ def scanner_loop():
                     log(f"🎯 <b>{strat_name}</b> H:{orb['high']} | L:{orb['low']} | Gap:{orb['gap']}", notify=True)
                 continue
 
-            # B. Watch for Spot Breakout Signals & dynamically pick ~100 strike
             if current_time_str >= ENTRY_END or spot_ltp == 0.0:
                 continue
 
@@ -492,7 +641,7 @@ def main():
             market_state[tk] = snap
 
     seed_spot_context()
-    send_telegram("✅ tickORB active (920 / 925 / 930)", sync=True)
+    send_telegram("✅ tickORB active (920 / 925 / 930 + OB/POC Logger)", sync=True)
 
     try:
         threading.Thread(target=zmq_subscriber_loop, daemon=True).start()

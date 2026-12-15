@@ -35,7 +35,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install pyyaml pandas numpy pyzmq selenium pyotp requests python-dotenv NorenRestApiOAuth
+          pip install -r requirements.txt
 
       - name: Generate cred.yml from Secrets
         run: |

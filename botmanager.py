@@ -11,6 +11,8 @@ EOD_TIME     = "1450"  # 2:50 PM IST
 
 BOTS = {
     "master":     {"script": "masterbotauto.py",    "quiet": False},
+    "ob":         {"script": "OB.py",               "quiet": False},
+    "tv":         {"script": "TV.py",               "quiet": False},
     "history":    {"script": "download_history.py", "quiet": False},
     "datalogger": {"script": "datalogger.py",       "quiet": False},
     "orb":        {"script": "orb.py",              "quiet": False},
@@ -107,28 +109,38 @@ def main():
     if os.path.exists("master_ready.flag"):
         os.remove("master_ready.flag")
 
-    # 1. Sequential startup
+    # 1. Start Master and wait until historical seeding finishes
     start_bot("master")
     while not os.path.exists("master_ready.flag"):
         if datetime.now().strftime("%H%M") >= EOD_TIME:
             return
         time.sleep(2)
 
+    # 2. Start OB and TV first so OrderBlocks.json and POC.json populate
+    for b in ["ob", "tv"]:
+        start_bot(b)
+
+    for _ in range(5):
+        if datetime.now().strftime("%H%M") >= EOD_TIME:
+            return
+        time.sleep(2)
+
+    # 3. Launch history downloader, data logger, and ORB engine
     for b in ["history", "datalogger", "tickorb"]:
         start_bot(b)
 
     tg_api("sendMessage", {
         "chat_id": TG_CHAT_ID,
-        "text": "✅ All bots launched. Send /menu anytime to control them."
+        "text": "✅ All bots launched (Master, OB, TV, History, DataLogger, tickORB). Send /menu anytime."
     })
 
-    # 2. Flush old Telegram messages
+    # 4. Flush old Telegram messages
     offset = None
     res = tg_api("getUpdates", {"offset": -1})
     if res.get("ok") and res.get("result"):
         offset = res["result"][-1]["update_id"] + 1
 
-    # 3. Poll for /menu and button clicks until EOD
+    # 5. Poll for /menu and button clicks until EOD
     try:
         while datetime.now().strftime("%H%M") < EOD_TIME:
             params = {"timeout": 10}
@@ -139,7 +151,6 @@ def main():
             for upd in res.get("result", []):
                 offset = upd["update_id"] + 1
 
-                # Text command (/menu or /start)
                 if "message" in upd:
                     msg = upd["message"]
                     if str(msg.get("chat", {}).get("id")) != TG_CHAT_ID:
@@ -149,7 +160,6 @@ def main():
                         text, markup = main_menu()
                         show(text, markup)
 
-                # Inline button tap
                 elif "callback_query" in upd:
                     cb = upd["callback_query"]
                     if str(cb["message"]["chat"]["id"]) != TG_CHAT_ID:
