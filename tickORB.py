@@ -38,7 +38,7 @@ STRATEGIES = {
 TRACKED_CANDLE_TIMES = {"09:15", "09:20", "09:25"}
 
 ENTRY_END  = "12:00"
-FORCE_EXIT = "15:20"
+FORCE_EXIT = "14:45"  # Closes & logs open trades before botmanager shuts down at 14:50
 
 EXIT_LOOP_DELAY  = 0.05
 STATE_SAVE_DELAY = 1.0
@@ -83,6 +83,7 @@ strategy_state = {
         "initialized": False,
         "trade_done_today": False,
         "trades_count_today": 0,
+        "rearmed_in_range": True,
     }
     for name in STRATEGIES
 }
@@ -437,6 +438,7 @@ def open_trade(strat_name, target_token, side):
 
     strategy_state[strat_name]["trade_done_today"] = True
     strategy_state[strat_name]["trades_count_today"] += 1
+    strategy_state[strat_name]["rearmed_in_range"] = False
     log(
         f"🚀 <b>{strat_name}</b> BUY {snap['symbol']} @ {entry_px} | "
         f"Rng:{feats['orb_range']} Gap:{feats['opening_gap']} "
@@ -595,10 +597,14 @@ def scanner_loop():
             if current_time_str >= ENTRY_END or spot_ltp == 0.0:
                 continue
 
+            # Re-arm only after Spot returns inside the ORB range
+            if st["orb_low"] <= spot_ltp <= st["orb_high"]:
+                st["rearmed_in_range"] = True
+
             with lock:
                 has_active_trade = any(tr["strategy"] == strat_name for tr in trades.values())
 
-            if not has_active_trade and (not ONE_TRADE_LIMIT or not st["trade_done_today"]):
+            if not has_active_trade and st["rearmed_in_range"] and (not ONE_TRADE_LIMIT or not st["trade_done_today"]):
                 if spot_ltp > st["orb_high"]:
                     target_tk = get_contract_closest_to_100("C")
                     open_trade(strat_name, target_tk, "CALL")
@@ -657,3 +663,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+```[cite: 1]
