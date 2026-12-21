@@ -24,7 +24,11 @@ last_log_time = 0
 def load_json_safe(path):
     try:
         with open(path, "r") as f:
-            return json.load(f)
+            data = json.load(f)
+        # Reject files not generated today
+        if not data.get("last_updated", "").startswith(datetime.now().strftime("%Y-%m-%d")):
+            return {}
+        return data
     except Exception:
         return {}
 

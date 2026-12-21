@@ -8,6 +8,7 @@ from datetime import datetime
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
 TG_CHAT_ID   = str(os.getenv("TG_CHAT_ID", ""))
 EOD_TIME     = "1450"  # 2:50 PM IST
+HISTORY_TIME = "1448"  # 1m history download, while master is still up
 
 BOTS = {
     "master":     {"script": "masterbotauto.py",    "quiet": False},
@@ -106,8 +107,10 @@ def show(text, markup, msg_id=None):
 
 # ---------------- MAIN LOOP ----------------
 def main():
-    if os.path.exists("master_ready.flag"):
-        os.remove("master_ready.flag")
+    # Clear the ready flag and any stale levels before ob/tv regenerate them
+    for path in ["master_ready.flag", "POC.json", "OrderBlocks.json"]:
+        if os.path.exists(path):
+            os.remove(path)
 
     # 1. Start Master and wait until historical seeding finishes
     start_bot("master")
@@ -125,13 +128,13 @@ def main():
             return
         time.sleep(2)
 
-    # 3. Launch history downloader, data logger, and ORB engine
-    for b in ["history", "datalogger", "tickorb"]:
+    # 3. Launch data logger and ORB engine
+    for b in ["datalogger", "tickorb"]:
         start_bot(b)
 
     tg_api("sendMessage", {
         "chat_id": TG_CHAT_ID,
-        "text": "✅ All bots launched (Master, OB, TV, History, DataLogger, tickORB). Send /menu anytime."
+        "text": "✅ All bots launched (Master, OB, TV, DataLogger, tickORB). Send /menu anytime."
     })
 
     # 4. Flush old Telegram messages
@@ -141,8 +144,13 @@ def main():
         offset = res["result"][-1]["update_id"] + 1
 
     # 5. Poll for /menu and button clicks until EOD
+    history_started = False
     try:
         while datetime.now().strftime("%H%M") < EOD_TIME:
+            if not history_started and datetime.now().strftime("%H%M") >= HISTORY_TIME:
+                start_bot("history")
+                history_started = True
+
             params = {"timeout": 10}
             if offset is not None:
                 params["offset"] = offset
@@ -197,6 +205,11 @@ def main():
                         show("🛑 Shutting down all bots...", {"inline_keyboard": []}, msg_id)
                         return
     finally:
+        if is_running("history"):
+            try:
+                procs["history"].wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                print("History download timed out after 90s.", flush=True)
         stop_all()
         tg_api("sendMessage", {
             "chat_id": TG_CHAT_ID,

@@ -41,6 +41,8 @@ def main():
     # 1. Clean & encode entry-time features
     df["dt"] = pd.to_datetime(df["entry_time"])
     df = df[df["dt"].dt.dayofweek < 5].sort_values("dt").reset_index(drop=True)
+    # ORB_920/925/930 can log the same breakout; keep one row for training
+    df = df.drop_duplicates(subset=["entry_time", "symbol", "side"], keep="first").reset_index(drop=True)
     df["strategy_num"] = df["strategy"].map(STRATEGY_MAP).fillna(-1).astype(int)
 
     target_col = f"{TARGET_LEG}_win"

@@ -105,7 +105,11 @@ def round2(x): return round(float(x), 2) if x is not None else 0.0
 def load_json_safe(path):
     try:
         with open(path, "r") as f:
-            return json.load(f)
+            data = json.load(f)
+        # Reject files not generated today
+        if not data.get("last_updated", "").startswith(datetime.now().strftime("%Y-%m-%d")):
+            return {}
+        return data
     except Exception:
         return {}
 
@@ -410,7 +414,10 @@ def open_trade(strat_name, target_token, side):
         hard_atr = min(atr_val, 10.0)
 
         prev_candle = snap.get("previous_candle", {})
-        initial_lcl_sl = round2(prev_candle.get("low", entry_px - 10))
+        prev_low = round2(prev_candle.get("low", 0.0))
+        initial_lcl_sl = prev_low
+        if prev_low >= entry_px or prev_low <= 0:
+            initial_lcl_sl = round2(entry_px - (hard_atr * 0.6))
 
         trades[trade_key] = {
             "strategy": strat_name,
@@ -517,10 +524,10 @@ def manage_active_trade(trade_key):
             return
         ltp = float(snap["ltp"])
 
-    if ltp > tr["highest_ltp"]:
-        tr["highest_ltp"] = ltp
-    if tr["hard"]["active"] and not tr["hard"]["locked"] and ltp < tr["lowest_ltp"]:
-        tr["lowest_ltp"] = ltp
+    # MAE and MFE share one window: the life of the hard leg
+    if tr["hard"]["active"]:
+        tr["highest_ltp"] = max(tr["highest_ltp"], ltp)
+        tr["lowest_ltp"] = min(tr["lowest_ltp"], ltp)
 
     for leg in ["soft", "hard"]:
         c = tr[leg]
@@ -536,7 +543,7 @@ def manage_active_trade(trade_key):
                 if nt > c["trigger"]:
                     c["trigger"] = nt
             if ltp <= c["trigger"]:
-                finish_leg(tr, leg, f"{leg.upper()}_SL_HIT", c["trigger"])
+                finish_leg(tr, leg, f"{leg.upper()}_SL_HIT", ltp)
 
     c_lcl = tr["lcl"]
     if c_lcl["active"]:
@@ -551,7 +558,7 @@ def manage_active_trade(trade_key):
                     c_lcl["trigger"] = candle_low
                 c_lcl["last_completed_ft"] = start_ft
         if ltp <= c_lcl["trigger"]:
-            finish_leg(tr, "lcl", "LCL_SL_HIT", c_lcl["trigger"])
+            finish_leg(tr, "lcl", "LCL_SL_HIT", ltp)
 
     if all(not tr[l]["active"] for l in LEGS):
         close_trade_registry(trade_key)
@@ -628,6 +635,9 @@ def exit_loop():
 # ============================================================
 def main():
     global symbols
+    if now().weekday() >= 5:
+        print("Weekend: tickORB will not trade or log. Exiting.", flush=True)
+        return
     init_csv()
 
     print("Binding communication vectors to Master Broker Engine...", flush=True)
@@ -663,4 +673,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-```[cite: 1]

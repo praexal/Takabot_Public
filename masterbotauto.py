@@ -27,6 +27,7 @@ import threading
 import pandas as pd
 import numpy as np
 import json
+import re
 import os
 from datetime import datetime, timedelta
 import zmq
@@ -86,6 +87,7 @@ candle_history = {}
 current_candle = {}
 current_bucket = {}
 last_ft_seen = {}
+last_cum_vol = {}
 
 # Spot Data Globals (Isolated)
 spot_lock = threading.Lock()
@@ -209,11 +211,16 @@ def get_dynamic_watchlist():
             
         formatted_symbols = []
         for item in res['values']:
+            match = re.search(r"([CP])\d+$", item["tsym"])
+            if match:
+                opt_type = match.group(1)
+            else:
+                opt_type = "C" if item["tsym"].endswith("CE") else "P"
             formatted_symbols.append({
                 "exch": item["exch"],
                 "token": item["token"],
                 "tsym": item["tsym"],
-                "opt_type": "C" if item["tsym"].endswith("CE") else "P"
+                "opt_type": opt_type
             })
             
         return formatted_symbols
@@ -386,6 +393,15 @@ def quote_update(msg):
 
             live_ltp[tk] = px
             feed_alive_ts[tk] = time.time()
+
+            # "v" is cumulative day volume; partial ticks may omit it
+            delta = 0.0
+            if msg.get("v") not in (None, ""):
+                vol = float(msg["v"])
+                prev_vol = last_cum_vol.get(tk)
+                if prev_vol is not None:
+                    delta = vol if vol < prev_vol else vol - prev_vol
+                last_cum_vol[tk] = vol
             
             bucket = ft // 300
             prev_bucket = current_bucket.get(tk)
@@ -399,7 +415,7 @@ def quote_update(msg):
 
                 current_candle[tk] = {
                     "open": px, "high": px, "low": px, "close": px, 
-                    "volume": 0.0, "start_ft": bucket * 300
+                    "volume": delta, "start_ft": bucket * 300
                 }
                 current_bucket[tk] = bucket
             else:
@@ -407,6 +423,7 @@ def quote_update(msg):
                 c["high"] = max(c["high"], px)
                 c["low"] = min(c["low"], px)
                 c["close"] = px
+                c["volume"] += delta
 
     except:
         pass
@@ -472,8 +489,9 @@ def build_dataframe(token):
 
     tp = (df["high"] + df["low"] + df["close"]) / 3
     df["pv"] = tp * df["volume"]
-    df["cum_pv"] = df["pv"].cumsum()
-    df["cum_v"] = df["volume"].cumsum()
+    df["date"] = pd.to_datetime(df["start_ft"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata").dt.date
+    df["cum_pv"] = df.groupby("date")["pv"].cumsum()
+    df["cum_v"] = df.groupby("date")["volume"].cumsum()
     df["vwap"] = df["cum_pv"] / df["cum_v"].replace(0, np.nan)
     df["vwap"] = df["vwap"].ffill().fillna(df["close"])
 
